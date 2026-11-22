@@ -16,10 +16,11 @@
 
 import * as vscode from "vscode";
 import {
-  newPklSemanticTokenProvider,
-  PklSemanticTokensProvider,
-} from "./providers/PklSemanticTokensProvider";
-import { LanguageClientOptions, ServerOptions, StreamInfo } from "vscode-languageclient/node";
+  LanguageClientOptions,
+  ServerOptions,
+  StreamInfo,
+  LanguageClient,
+} from "vscode-languageclient/node";
 import { registerNotificationHandlers } from "./notifications";
 import {
   COMMAND_DOWNLOAD_PACKAGE,
@@ -39,11 +40,9 @@ import { getLspDistribution, onDidChangeLspDistribution } from "./pklLspDistribu
 import { queryForLatestLspDistribution } from "./pklLspDistributionUpdater";
 import logger from "./clients/logger";
 import net from "net";
-import PklLanguageClient from "./PklLanguageClient";
-import provideDocumentRangeSemanticTokens from "./middleware/provideDocumentSemanticTokens";
 
 export type LanguageClientRef = {
-  client?: PklLanguageClient;
+  client?: LanguageClient;
 };
 
 let languageClientRef: LanguageClientRef = {};
@@ -89,7 +88,7 @@ async function getServerOptions(): Promise<ServerOptions> {
   };
 }
 
-async function createLanguageClient(semanticTokensProvider: PklSemanticTokensProvider) {
+async function createLanguageClient() {
   const serverOptions = await getServerOptions();
   const clientOptions: LanguageClientOptions = {
     documentSelector: [
@@ -109,14 +108,8 @@ async function createLanguageClient(semanticTokensProvider: PklSemanticTokensPro
         pklConfigureCommand: true,
       },
     },
-    middleware: {
-      provideDocumentSemanticTokens: provideDocumentRangeSemanticTokens(
-        languageClientRef,
-        semanticTokensProvider,
-      ),
-    },
   };
-  return new PklLanguageClient(serverOptions, clientOptions, semanticTokensProvider.legend);
+  return new LanguageClient("Pkl", "Pkl Language Server", serverOptions, clientOptions);
 }
 
 async function nofityReloadNeeded() {
@@ -129,27 +122,20 @@ async function nofityReloadNeeded() {
   }
 }
 
-async function startLspServer(semanticTokensProvider: PklSemanticTokensProvider) {
+async function startLspServer() {
   if (languageClientRef.client?.needsStop() === true) {
     // Calling `LanguageClient#stop()` causes all sorts of havoc for some reason, so we'll just ask users to reload the window.
     nofityReloadNeeded();
     return;
   }
   logger.log("Starting language server");
-  const client = await createLanguageClient(semanticTokensProvider);
+  const client = await createLanguageClient();
   languageClientRef.client = client;
   await client.start();
   registerNotificationHandlers(client);
 }
 
-async function registerSubscriptions(
-  context: vscode.ExtensionContext,
-  semanticTokensProvider: PklSemanticTokensProvider,
-) {
-  context.subscriptions.push(
-    vscode.languages.registerFoldingRangeProvider({ language: "pkl" }, semanticTokensProvider),
-  );
-
+async function registerSubscriptions(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(
       "pkl-lsp",
@@ -204,6 +190,7 @@ async function registerSubscriptions(
       await vscode.commands.executeCommand(COMMAND_OPEN_WORKSPACE_SETTINGS, configurationPath);
     }),
   );
+
 }
 
 const showRestartMessage = (configPath: string) => async () => {
@@ -221,9 +208,8 @@ const showRestartMessage = (configPath: string) => async () => {
 };
 
 export async function activate(context: vscode.ExtensionContext) {
-  const semanticTokensProvider = await newPklSemanticTokenProvider();
-  await registerSubscriptions(context, semanticTokensProvider);
-  await startLspServer(semanticTokensProvider);
+  await registerSubscriptions(context);
+  await startLspServer();
   onDidChangeJavaDistribution(showRestartMessage(CONFIG_JAVA_PATH));
   onDidChangeLspDistribution(showRestartMessage(CONFIG_LSP_PATH));
   queryForLatestLspDistribution();
